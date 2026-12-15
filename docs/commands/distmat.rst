@@ -36,8 +36,8 @@ Command summary
 
     gmx_clusterByFeatures distmat [-f [<.xtc/.trr/...>]] [-s [<.tpr/.gro/...>]]
                                   [-n [<.ndx>]] [-f2 [<.xtc/.trr/...>]] [-mean [<.dat>]]
-                                  [-var [<.dat>]] [-std [<.dat>]] [-cmap [<.dat>]] [-pca [<.xtc>]]
-                                  [-b <time>] [-e <time>] [-dt <time>] [-ct <real>] [-nt <int>]
+                                  [-var [<.dat>]] [-std [<.dat>]] [-cmap [<.dat>]] [-pca [<.xtc>]] [-iflog [<.log>]]
+                                  [-b <time>] [-e <time>] [-dt <time>] [-ct <real>] [-ctiface <real>] [-nt <int>]
                                   [-gx <int>] [-gy <int>] [-power <real>]
 
 
@@ -127,6 +127,10 @@ Command summary
     * - `-ct <real>  <distmat.html#ct-0-4>`_
       - 0.4
       - cut-off distance (nm) for contact map
+
+    * - ``-ctiface <real>``
+      - 0
+      - interface cut-off distance (nm). If > 0, only residues within this distance at the first frame are retained for the distance-matrix (output and subsequent frames). If not given, all residues are used. Retained residues are listed in the ``-iflog`` file (default ``interface.log``), including chain identifiers when available in the input structure; ``-`` denotes an absent chain identifier.
 
     * - `-nt <int> <distmat.html#nt-4>`_
       - All CPU cores

@@ -35,7 +35,9 @@
 #include <cmath>
 #include <iostream>
 #include <cstring>
-#include <pthread.h>
+#include <omp.h>
+#include <vector>
+#include <string>
 #include <cstdlib>
 #include <unistd.h>
 #include <algorithm>
@@ -60,17 +62,11 @@
 
 std::vector<std::string> split(const std::string &s, char delim);
 
-void *status;
-pthread_t *thread;
-pthread_attr_t attr;
-pthread_mutex_t dist_mutex;
-int ithread;
-
 typedef struct {
 	int nA, nB, nframes, nPcaCoords;
 	int *resndxA, *resndxB, *natmresA, *natmresB;
-	real cutoff, **mean, **var, **cmap, **dist, **sumdist, **sumsqdist;
-	rvec *coord, *pcaCoords;
+	real cutoff, ctiface = 0, **mean, **var, **cmap, **dist, **sumdist, **sumsqdist;
+	rvec *coord, *pcaCoords = NULL;
 	int nthreads;
 	gmx_bool b2ndTraj;
     matrix box = {{2, 0, 0}, {0, 2, 0}, {0, 0, 2}};
@@ -123,27 +119,6 @@ void set_num_threads(int nt)	{
 	distance_matrix.nthreads = nt;
 }
 
-
-void make_thread_index()	{
-	long i = 0, start, end;
-
-	int NTHREADS = distance_matrix.nthreads;
-
-	for(i=0; i<NTHREADS; i++){
-		if ((distance_matrix.nA%NTHREADS) < 1)	{
-			start = ceil(i*((distance_matrix.nA/NTHREADS)));
-			end = start + ceil(distance_matrix.nA/NTHREADS);
-		}
-		else	{
-			start = ceil(i*((distance_matrix.nA/NTHREADS)));
-			end = start + ceil(distance_matrix.nA/NTHREADS);
-			if (i==NTHREADS-1)
-				end = start + ceil(distance_matrix.nA/NTHREADS)+distance_matrix.nA%NTHREADS;
-		}
-		//end = ceil((i+1)*(distance_matrix.nA/NTHREADS))+NTHREADS;
-		fprintf(stdout,"\n%ld %ld\n",start, end);
-	}
-}
 
 // Function to calculate minimum distance between two residues
 real calc_min_dist (int resi, int *resndxA, int *natmresA, int resj, int *resndxB, int *natmresB, rvec *x)
@@ -241,6 +216,8 @@ void init_ndx_distmat_grp_B(t_topology top, int *index, int isize)	{
 	fprintf(stderr,"There are %d residues with %d atoms in second group\n",nres,isize);
 }
 
+void init_pca_coords(int gapX, int gapY, bool index_grp_same);
+
 // Initialization of output data
 void init_outdata_distmat(int gapX, int gapY, bool index_grp_same)	{
 	int i=0, j=0, d=0, m=0, nB=0;
@@ -273,8 +250,12 @@ void init_outdata_distmat(int gapX, int gapY, bool index_grp_same)	{
 
 	}
 	distance_matrix.nframes = 0;
-    
-    // Initialize PCA-coords vector
+	init_pca_coords(gapX, gapY, index_grp_same);
+}
+
+// Initialize PCA-coords vector
+void init_pca_coords(int gapX, int gapY, bool index_grp_same)	{
+	int i=0, j=0, d=0, m=0, nB=0;
     i = 0;
     j = 0;
     d = 0;
@@ -300,83 +281,109 @@ void init_outdata_distmat(int gapX, int gapY, bool index_grp_same)	{
         i = i + gapX;
         j = 0 ;
     }
+    if (distance_matrix.pcaCoords != NULL) sfree(distance_matrix.pcaCoords);
     snew(distance_matrix.pcaCoords, distance_matrix.nPcaCoords);
     fprintf(stdout, " Number of distance-matrix elements for PCA trajectory: %d\n", m);
     fprintf(stdout, " Number of distance-matrix coordinates in PCA trajectory: %d\n", distance_matrix.nPcaCoords);
 }
 
 void calculate_dist_mat() {
-	int i=0, j=0;
-	real dist=0;
+	int nA = distance_matrix.nA, nB = distance_matrix.nB;
 
-	for(i=0; i<distance_matrix.nA; i++){
-		for(j=0; j<distance_matrix.nB; j++){
-			 dist = calc_min_dist(i, distance_matrix.resndxA, distance_matrix.natmresA, j, distance_matrix.resndxB, distance_matrix.natmresB, distance_matrix.coord);
-             distance_matrix.dist[i][j] = dist;
-			 distance_matrix.sumdist[i][j] += dist;
-			 distance_matrix.sumsqdist[i][j] += (dist*dist);
-             if (dist <= distance_matrix.cutoff) {
-                 distance_matrix.cmap[i][j]++;
-             }
+	#pragma omp parallel for schedule(dynamic) num_threads(distance_matrix.nthreads)
+	for(int i=0; i<nA; i++){
+		for(int j=0; j<nB; j++){
+			real dist = calc_min_dist(i, distance_matrix.resndxA, distance_matrix.natmresA, j, distance_matrix.resndxB, distance_matrix.natmresB, distance_matrix.coord);
+
+			distance_matrix.dist[i][j] = dist;
+			distance_matrix.sumdist[i][j] += dist;
+			if (!distance_matrix.b2ndTraj) {
+				distance_matrix.sumsqdist[i][j] += (dist*dist);
+				if (dist <= distance_matrix.cutoff)
+					distance_matrix.cmap[i][j]++;
+			}
+			else {
+				distance_matrix.sumsqdist[i][j] += (distance_matrix.mean[i][j] - dist) * (distance_matrix.mean[i][j] - dist);
+			}
 		}
 	}
 }
 
-
-void *calculate_dist_mat_pthread (void *arg) {
-	int NTHREADS = distance_matrix.nthreads;
-	long t;
-	t = (long)arg;
-	int start, end;
-
-	if ((distance_matrix.nA%NTHREADS) < 1)	{
-		start = ceil(t*((distance_matrix.nA/NTHREADS)));
-		end = start + ceil(distance_matrix.nA/NTHREADS);
+// Keep only the rows (or columns) in "keep" of a 2D array
+static real **subset_matrix(real **m, const std::vector<int> &keepA, const std::vector<int> &keepB) {
+	real **out;
+	snew(out, keepA.size());
+	for (size_t i=0; i<keepA.size(); i++) {
+		snew(out[i], keepB.size());
+		for (size_t j=0; j<keepB.size(); j++)
+			out[i][j] = m[keepA[i]][keepB[j]];
 	}
-	else	{
-		start = ceil(t*((distance_matrix.nA/NTHREADS)));
-		end = start + ceil(distance_matrix.nA/NTHREADS);
-		if (t==NTHREADS-1)
-			end = start + ceil(distance_matrix.nA/NTHREADS)+distance_matrix.nA%NTHREADS;
-	}
+	return out;
+}
 
-	int i=start, j=0;
-	real dist=0;
+// After the first frame: select residues of both groups that have a partner within
+// the interface cut-off, write them to a log file, and reduce all data to them.
+void filter_interface_residues(t_topology &top, const char *fnLog, int gapX, int gapY, bool index_grp_same) {
+	int nA = distance_matrix.nA, nB = distance_matrix.nB;
+	std::vector<char> selA(nA, 0), selB(nB, 0);
+	std::vector<int> keepA, keepB;
 
-	if(NTHREADS==1){
-		start = 0;
-		end = distance_matrix.nA;
-	}
-	if(end>distance_matrix.nA)
-		end=distance_matrix.nA;
+	for(int i=0; i<nA; i++)
+		for(int j=0; j<nB; j++)
+			if (distance_matrix.dist[i][j] <= distance_matrix.ctiface) {
+				selA[i] = 1;
+				selB[j] = 1;
+			}
 
+	for(int i=0; i<nA; i++) if (selA[i]) keepA.push_back(i);
+	for(int j=0; j<nB; j++) if (selB[j]) keepB.push_back(j);
 
-	for(i=start; i<end; i++){
-		for(j=0; j<distance_matrix.nB; j++){
-			 dist = calc_min_dist(i, distance_matrix.resndxA, distance_matrix.natmresA, j, distance_matrix.resndxB, distance_matrix.natmresB, distance_matrix.coord);
-			 pthread_mutex_lock(&dist_mutex);
+	if (keepA.empty() || keepB.empty())
+		gmx_fatal(FARGS, "No residues found within -ctiface cut-off of %g nm at the first frame.", distance_matrix.ctiface);
 
-			 // For first trajectory
-			 if (!distance_matrix.b2ndTraj)		{
-                 distance_matrix.dist[i][j] = dist;
-				 distance_matrix.sumdist[i][j] += dist;
-				 distance_matrix.sumsqdist[i][j] += (dist*dist);
-
-				 if (dist <= distance_matrix.cutoff)
-					 distance_matrix.cmap[i][j]++;
-			 }
-			 else	{
-                 distance_matrix.dist[i][j] = dist;
-				 distance_matrix.sumdist[i][j] += dist;
-				 distance_matrix.sumsqdist[i][j] += ( (distance_matrix.mean[i][j] - dist) * (distance_matrix.mean[i][j] - dist) );
-			 }
-
-			 pthread_mutex_unlock(&dist_mutex);
+	FILE *fLog = gmx_ffopen(fnLog, "w");
+	for (int g=0; g<2; g++) {
+		const std::vector<int> &keep = (g == 0) ? keepA : keepB;
+		int *resndx = (g == 0) ? distance_matrix.resndxA : distance_matrix.resndxB;
+		fprintf(fLog, "# %s index-group: %d residues within %g nm at first frame\n# index  resnr  resname  chain\n",
+				(g == 0) ? "First" : "Second", (int)keep.size(), distance_matrix.ctiface);
+		for (size_t k=0; k<keep.size(); k++) {
+			const t_resinfo &ri = top.atoms.resinfo[top.atoms.atom[resndx[keep[k]]].resind];
+			fprintf(fLog, "%6d %6d  %s  %c\n", keep[k]+1, ri.nr, *ri.name,
+					ri.chainid && ri.chainid != ' ' ? ri.chainid : '-');
 		}
+		fprintf(fLog, "\n");
 	}
-	if(NTHREADS>1)
-		pthread_exit(NULL);
-	return (void *)0;
+	gmx_ffclose(fLog);
+	fprintf(stderr, "Interface residues within %g nm at first frame: %d in first group and %d in second group (listed in %s)\n",
+			distance_matrix.ctiface, (int)keepA.size(), (int)keepB.size(), fnLog);
+
+	// Reduce residue indexing
+	int *resndxA, *natmresA, *resndxB, *natmresB;
+	snew(resndxA, keepA.size()); snew(natmresA, keepA.size());
+	snew(resndxB, keepB.size()); snew(natmresB, keepB.size());
+	for (size_t i=0; i<keepA.size(); i++) {
+		resndxA[i] = distance_matrix.resndxA[keepA[i]];
+		natmresA[i] = distance_matrix.natmresA[keepA[i]];
+	}
+	for (size_t j=0; j<keepB.size(); j++) {
+		resndxB[j] = distance_matrix.resndxB[keepB[j]];
+		natmresB[j] = distance_matrix.natmresB[keepB[j]];
+	}
+	distance_matrix.resndxA = resndxA; distance_matrix.natmresA = natmresA;
+	distance_matrix.resndxB = resndxB; distance_matrix.natmresB = natmresB;
+
+	// Reduce data accumulated from first frame
+	distance_matrix.dist = subset_matrix(distance_matrix.dist, keepA, keepB);
+	distance_matrix.sumdist = subset_matrix(distance_matrix.sumdist, keepA, keepB);
+	distance_matrix.sumsqdist = subset_matrix(distance_matrix.sumsqdist, keepA, keepB);
+	distance_matrix.cmap = subset_matrix(distance_matrix.cmap, keepA, keepB);
+	distance_matrix.mean = subset_matrix(distance_matrix.mean, keepA, keepB);
+	distance_matrix.var = subset_matrix(distance_matrix.var, keepA, keepB);
+	distance_matrix.nA = keepA.size();
+	distance_matrix.nB = keepB.size();
+
+	init_pca_coords(gapX, gapY, index_grp_same);
 }
 
 void calc_mean_var()	{
@@ -507,19 +514,22 @@ int gmx_distMat(int argc,char *argv[])
 			"Also, it calculates contact-frequency map over the trajectory for the ",
 			"residues that are within a minimum distance given by \"-ct\" option value.\n\n",
 			"To speed up the calculation, it uses all available cores of the CPU using",
-			"multi-threading. Number of threads/cores could be change by \"-nt\" option.\n",
+			"OpenMP multi-threading. Number of threads/cores could be change by \"-nt\" option.\n",
 			"\n To calculate distance variances or deviation (fluctuations) in a trajectory",
 			" with respect to average distances from another trajectory, use [-f traj_for_average.xtc] ",
 			" and [-f2 traj_for_variance.xtc]. The averages will be calculated from ",
 			"\"traj_for_average.xtc\". Subsequently, variances and deviation will be ",
 			"calculated for \"traj_for_variance.xtc\" with respect to previosly calculated averages.\n",
+			"\n With \"-ctiface\", the distance-matrix is calculated at the first frame and only the residues ",
+			"within this cut-off distance are used in the output and subsequent frames; they are listed in the \"-iflog\" file.\n",
 	};
-	static real cutoff = 0.4;
+	static real cutoff = 0.4, ctiface = 0;
 	real power = 1;
 	int NTHREADS = sysconf( _SC_NPROCESSORS_ONLN );
     int gapX = 5, gapY = 1;
 	t_pargs pa[] = {
 			{ "-ct",   FALSE, etREAL, {&cutoff}, "cut-off distance (nm) for contact map" },
+			{ "-ctiface", FALSE, etREAL, {&ctiface}, "interface cut-off distance (nm). If > 0, only residues within this distance at the first frame are retained for the distance-matrix. If not given, all residues are used" },
 			{ "-nt",   FALSE, etINT, {&NTHREADS}, "number of threads for multi-threading" },
             { "-gx",   FALSE, etINT, {&gapX}, "Gap between residues along X-axis in distance-matrix for PCA trajectory" },
             { "-gy",   FALSE, etINT, {&gapY}, "Gap between residues along Y-axis in distance-matrix for PCA trajectory" },
@@ -534,7 +544,8 @@ int gmx_distMat(int argc,char *argv[])
 			{ efDAT, "-var", "variance", ffOPTWR },
 			{ efDAT, "-std", "stdeviation", ffOPTWR },
 			{ efDAT, "-cmap", "contact_map", ffOPTWR },
-			{ efXTC, "-pca", "pca", ffOPTWR }
+			{ efXTC, "-pca", "pca", ffOPTWR },
+			{ efLOG, "-iflog", "interface", ffOPTWR }
 	};
 
 	#define NFILE asize(fnm)
@@ -549,7 +560,6 @@ int gmx_distMat(int argc,char *argv[])
     bool index_grp_same;
 
 	int i, j, trxnat, nframe=0;
-	long nt;
 	t_trxstatus *trjstatus;
 	rvec *x;
     
@@ -574,6 +584,7 @@ int gmx_distMat(int argc,char *argv[])
 
 	// Set cut-off distance for contact map
 	distance_matrix.cutoff = cutoff;
+	distance_matrix.ctiface = ctiface;
 
 	// Reading tpr filr
 	read_tps_conf(ftp2fn(efTPS,NFILE,fnm), &top, &ePBC, &x, NULL, box, FALSE);
@@ -611,37 +622,13 @@ int gmx_distMat(int argc,char *argv[])
 
 	gpbc = gmx_rmpbc_init(&top.idef, ePBC, trxnat);
 
-	thread = (pthread_t *) malloc(sizeof(pthread_t) * NTHREADS);
-
 	do {
 		distance_matrix.nframes++;
 
-		if(NTHREADS>1)	{
+		calculate_dist_mat();
 
-			//make_thread_index();
-			//exit(1);
-
-			pthread_attr_init(&attr);
-			pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
-			pthread_mutex_init(&dist_mutex, NULL);
-
-			for(nt=0;nt<NTHREADS;nt++)
-				ithread = pthread_create(&thread[nt],&attr, calculate_dist_mat_pthread, (void *) nt);
-				//mi_calculate((void *)&i);
-
-			 //Free attribute and wait for the other threads
-			pthread_attr_destroy(&attr);
-			for(nt=0; nt<NTHREADS; nt++) {
-				ithread = pthread_join(thread[nt], &status);
-				if (ithread) {
-					printf("ERROR; return code from pthread_join() is %d\n", ithread);
-					exit(-1);
-				 }
-			 }
-		}
-
-		else
-            calculate_dist_mat();
+		if (nframe == 0 && distance_matrix.ctiface > 0)
+			filter_interface_residues(top, opt2fn("-iflog", NFILE, fnm), gapX, gapY, index_grp_same);
         
         if (fioXTC != NULL) {
             write_distmat_xtc(fioXTC, gapX, gapY, nframe, time, index_grp_same, power);
@@ -679,32 +666,7 @@ int gmx_distMat(int argc,char *argv[])
 
 		do {
 
-			if(NTHREADS>1)	{
-
-				//make_thread_index();
-				//exit(1);
-
-				pthread_attr_init(&attr);
-				pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
-				pthread_mutex_init(&dist_mutex, NULL);
-
-				for(nt=0;nt<NTHREADS;nt++)
-					ithread = pthread_create(&thread[nt],&attr, calculate_dist_mat_pthread, (void *) nt);
-					//mi_calculate((void *)&i);
-
-				 //Free attribute and wait for the other threads
-				pthread_attr_destroy(&attr);
-				for(nt=0; nt<NTHREADS; nt++) {
-					ithread = pthread_join(thread[nt], &status);
-					if (ithread) {
-						printf("ERROR; return code from pthread_join() is %d\n", ithread);
-						exit(-1);
-					 }
-				 }
-			}
-
-			else
-				calculate_dist_mat();
+			calculate_dist_mat();
             
 		} while (read_next_x(oenv,trjstatus, &time, distance_matrix.coord, box));
 	}
