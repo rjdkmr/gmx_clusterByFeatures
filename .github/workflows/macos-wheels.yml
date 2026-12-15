@@ -59,8 +59,40 @@ jobs:
               echo "Expected one repaired wheel for $PYTHON, found ${#WHEELS[@]}" >&2
               exit 1
             fi
+            python -u - "${WHEELS[0]}" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as wheel:
+              files = wheel.infolist()
+              for label, prefix, suffix in (
+                  ("extension", "gmx_clusterByFeatures/gmx_clusterByFeatures.", ".so"),
+                  ("GROMACS library", "gmx_clusterByFeatures/.dylibs/libgromacs.", ".dylib"),
+              ):
+                  matches = [f for f in files if f.filename.startswith(prefix)
+                             and f.filename.endswith(suffix) and f.file_size > 0]
+                  if len(matches) != 1:
+                      sys.exit(f"Expected one non-empty {label} in {sys.argv[1]}, found {len(matches)}")
+                  print(f"{label}: {matches[0].filename} ({matches[0].file_size} bytes)")
+          PY
             python -m pip install --force-reinstall --no-deps "${WHEELS[0]}"
-            (cd "$RUNNER_TEMP" && python -c "from gmx_clusterByFeatures.gmx_clusterByFeatures import gmx_version; print('GROMACS version:', gmx_version())")
+            (cd "$RUNNER_TEMP" && python -u -X faulthandler -c "
+          print('Importing NumPy')
+          import numpy
+          print('Importing Matplotlib')
+          import matplotlib
+          matplotlib.use('Agg')
+          import matplotlib.pyplot
+          print('Importing scikit-learn')
+          import sklearn.decomposition
+          print('Scientific dependencies imported successfully')
+          ")
+            (cd "$RUNNER_TEMP" && python -u -X faulthandler -c "
+          print('Importing gmx_clusterByFeatures')
+          from gmx_clusterByFeatures import gmx_clusterByFeatures as native
+          print('Extension:', native.__file__)
+          print('GROMACS version:', native.gmx_version())
+          ")
           done
           pyenv global system
 
