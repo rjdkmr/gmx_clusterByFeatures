@@ -24,7 +24,13 @@ class DoClustering:
         self.algo = algo
         self.dbscan_eps = dbscan_eps
         self.dbscan_min_samples = dbscan_min_samples
-        self.silhouette_score_sample_size = None
+        if silhouette_score_sample_size != -1 and not 0 < silhouette_score_sample_size <= 100:
+            raise ValueError("silhouette sample percentage (-sil_ssize) must be -1 or in (0, 100]")
+        self.time = []
+        self.labels = {}
+        self.sse = {}
+        self.silhouette_score = {}
+        self.davies_bouldin_score = {}
 
         # Read features file here
         fin = open(filename, 'r')
@@ -57,10 +63,12 @@ class DoClustering:
         self.nframes = len(self.time)
         self.features = np.asarray(features).T
 
-        if self.nframes > 10000:
-            self.silhouette_score_sample_size = 10000
+        if silhouette_score_sample_size in (-1, 100):
+            self.silhouette_score_sample_size = None
         else:
-            self.silhouette_score_sample_size = silhouette_score_sample_size
+            self.silhouette_score_sample_size = int(np.ceil(
+                self.nframes * silhouette_score_sample_size / 100
+            ))
 
     #########################################################################################
     def calculate_clusters(self, n_clusters):
@@ -84,20 +92,32 @@ class DoClustering:
             labels = db.predict(self.features)
             
         if n_clusters > 1:
-            self.silhouette_score[n_clusters] = metrics.silhouette_score(self.features, labels, sample_size=self.silhouette_score_sample_size)
+            if self.silhouette_score_sample_size is not None and self.silhouette_score_sample_size < 3:
+                raise ValueError("silhouette sample must contain at least three frames; increase -sil_ssize or use -1")
+            self.silhouette_score[n_clusters] = metrics.silhouette_score(
+                self.features, labels, sample_size=self.silhouette_score_sample_size,
+                random_state=12345
+            )
             self.davies_bouldin_score[n_clusters] = metrics.davies_bouldin_score(self.features, labels)
         else:
             self.silhouette_score[n_clusters] = 0
             self.davies_bouldin_score[n_clusters] = 0
 
+        if hasattr(db, 'inertia_'):
+            self.sse[n_clusters] = db.inertia_
+        elif self.algo == 'gmixture':
+            self.sse[n_clusters] = sum(
+                np.sum((self.features[labels == label] -
+                        self.features[labels == label].mean(axis=0)) ** 2)
+                for label in np.unique(labels)
+            )
+        else:
+            self.sse[n_clusters] = 1
+
         trueIdx = np.nonzero(labels >= 0)
         labels[trueIdx] = labels[trueIdx] + 1
 
         self.labels[n_clusters] = list(self._sort_clusters(labels, n_clusters))
-        if hasattr(db, 'inertia_'):
-            self.sse[n_clusters] = db.inertia_
-        else:
-            self.sse[n_clusters] = 1
 
     #########################################################################################
     def _sort_clusters(self, labels, n_clusters):
@@ -173,11 +193,16 @@ class DoClustering:
     #########################################################################################
     def get_cluster_metrics(self, n_clusters):
         sst = self.sse[1]
+        if sst <= 0:
+            raise ValueError("SSR/SST is undefined because the features have zero total variance")
         ssr = sst - self.sse[n_clusters]
         ratio = ssr/sst * 100
         
         if n_clusters != 1:
-            pFS = (ssr/(n_clusters-1)) / (self.sse[n_clusters] /(self.features.shape[0]-n_clusters) )
+            if self.sse[n_clusters] == 0:
+                pFS = float('inf')
+            else:
+                pFS = (ssr/(n_clusters-1)) / (self.sse[n_clusters] /(self.features.shape[0]-n_clusters) )
         else:
             pFS = 0.0
             

@@ -1517,7 +1517,7 @@ int gmx_clusterByFeatures(int argc, char *argv[])
             {"-ssrchange", FALSE, etREAL, {&ssrSstChange}, "Thershold relative change % in SSR/SST ratio for ssr-sst cluster metric method."},
             {"-db_eps", FALSE, etREAL, {&dbscan_eps}, "The maximum distance between two samples for them to be considered as in the same neighborhood."},
             {"-db_min_samples", FALSE, etINT, {&dbscan_min_samples}, "The number of samples (or total weight) in a neighborhood for a point to be considered as a core point. This includes the point itself."},
-            {"-sil_ssize", FALSE, etREAL, {&silhouette_score_sample_size}, "Percentage of number of frames to be considered as sample size for silhouette score calculation."},
+            {"-sil_ssize", FALSE, etREAL, {&silhouette_score_sample_size}, "Percentage of frames for silhouette score (0 < value <= 100); -1 uses all frames."},
             {"-nminfr", FALSE, etINT, {&numMinFrameCluster}, "Number of nimimum frames in a cluster to consider it for output trajectory"},
             {"-fit", FALSE, etBOOL, {&bFit}, "Enable fitting and superimposition of the atoms groups different from RMSD/clustering group before RMSD calculation."},
             {"-fit2central", FALSE, etBOOL, {&bAlignTrajToCentral}, "Enable/Disable trajectory superimposition or fitting to central structure in the output trajectory"},

@@ -522,6 +522,8 @@ Presently following cluster metrics are implemented:
 
      It is SSR/SST ratio and used for |elbow|. It is the threshold in relative
      change in SSR/SST ratio in percentage.
+     For Gaussian mixtures, SSE is calculated from the hard assignments and
+     their cluster centroids; it is not the mixture likelihood.
 
   4. ``-cmetric silhouette``
 
@@ -531,8 +533,7 @@ Presently following cluster metrics are implemented:
      
      To calculate score, either entire data will be considered with option ``-sil_ssize -1``, 
      which could be time expensive or percentage of data by random sampling will be taken 
-     with option ``-sil_ssize``. Because of the random sampling, this score might not be 
-     precisely reproduced in successive calculation. 
+     with option ``-sil_ssize``. Sampling uses a fixed random seed.
 
   5. ``-cmetric DBI``
 
@@ -600,8 +601,10 @@ automatically. This threshold gives potential position of Elbow in |elbow|.
 ``-sil_ssize 20``
 ~~~~~~~~~~~~~~~~~~~~~
 Percentage of number of frames to be considered as sample size for
-silhouette score calculation. If its value is ``-1``, sampling is not 
-considered. 
+silhouette score calculation, in the range ``(0, 100]``. The sample size is
+rounded up to a whole frame. If its value is ``-1`` or ``100``, all frames
+are used. Increase the percentage if the sample is too small for the number
+of clusters.
 
 ******
            
