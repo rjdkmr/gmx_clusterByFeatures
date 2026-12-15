@@ -72,6 +72,8 @@
 #include "clusterbyfeatures.h"
 #include "logstream.h"
 #include "do_cluster.h"
+#include "elbow.h"
+#include "cluster_score.h"
 
 template <typename Out>
 void split(const std::string &s, char delim, Out result)
@@ -953,41 +955,57 @@ int ClusteringStuffs::performClusterMetrics(int eClusterMetrics, int n_clusters,
             }
         }
 
-        if (eClusterMetrics == eSilhouetteClusterMetric)
-        {
-            // std::cout<<ClusteringStuffs::pFS.at(finalClustersNumber)<<" "<<ClusteringStuffs::pFS.at(i)<<" "<<bGotFinalClusterNumber<<" "<<finalClustersNumber<<"\n";
-
-            if (ClusteringStuffs::silhouetteScore.at(i) > ClusteringStuffs::silhouetteScore.at(finalClustersNumber))
-            {
-                if (!bGotFinalClusterNumber)
-                    finalClustersNumber = i;
-            }
-            else
-            {
-                bGotFinalClusterNumber = true;
-            }
-        }
-
-        if (eClusterMetrics == eDbiClusterMetric)
-        {
-            // std::cout<<ClusteringStuffs::dbi.at(finalClustersNumber)<<" "<<ClusteringStuffs::dbi.at(i)<<" "<<bGotFinalClusterNumber<<" "<<finalClustersNumber<<"\n";
-
-            if (ClusteringStuffs::daviesBouldinScore.at(i) < ClusteringStuffs::daviesBouldinScore.at(finalClustersNumber))
-            {
-                if (!bGotFinalClusterNumber)
-                {
-                    finalClustersNumber = i;
-                }
-            }
-            else
-            {
-                bGotFinalClusterNumber = true;
-            }
-        }
     }
 
     *lstream << "===========================================================================================================\n";
     lstream->resetprecision();
+
+    if (eClusterMetrics == eSsrSstClusterMetric)
+    {
+        std::vector<double> ratios;
+        for (int i = 1; i <= n_clusters; ++i)
+            ratios.push_back(ClusteringStuffs::ssrSstRatio.at(i));
+
+        const int elbow = find_ssr_sst_elbow(ratios);
+        if (elbow != 0)
+        {
+            finalClustersNumber = elbow;
+            bGotFinalClusterNumber = true;
+            *lstream << "SSR/SST: selected " << elbow << " clusters using the normalized curve elbow.\n";
+        }
+        else
+        {
+            *lstream << "SSR/SST: no clear curve elbow; using -ssrchange "
+                     << ssrSstChangeCutoff << " percentage points.\n";
+        }
+    }
+
+    if (eClusterMetrics == eSilhouetteClusterMetric || eClusterMetrics == eDbiClusterMetric)
+    {
+        const bool silhouette = eClusterMetrics == eSilhouetteClusterMetric;
+        const std::map<int, real> &metric = silhouette ? ClusteringStuffs::silhouetteScore
+                                                       : ClusteringStuffs::daviesBouldinScore;
+        std::vector<double> scores;
+        for (int i = 2; i <= n_clusters; ++i)
+            scores.push_back(metric.at(i));
+
+        const ClusterScoreSelection selection = select_cluster_score(scores, silhouette);
+        if (selection.clusterCount == 0)
+            gmx_fatal(FARGS, "Cannot select clusters: %s scores are missing or non-finite.",
+                      silhouette ? "silhouette" : "Davies-Bouldin");
+
+        finalClustersNumber = selection.clusterCount;
+        bGotFinalClusterNumber = true;
+        const char *metricName = silhouette ? "Silhouette" : "Davies-Bouldin";
+        if (selection.usedAlternative)
+            *lstream << metricName << ": best score is at 2 clusters; selected the next-best interior "
+                     << (silhouette ? "peak" : "minimum") << " at " << finalClustersNumber << " clusters.\n";
+        else if (finalClustersNumber == 2)
+            *lstream << metricName << ": best score is at 2 clusters; no alternative interior "
+                     << (silhouette ? "peak" : "minimum") << " was found.\n";
+        else
+            *lstream << metricName << ": selected the best score over the full cluster range.\n";
+    }
 
     if (!bGotFinalClusterNumber)
     {
@@ -1466,9 +1484,9 @@ int gmx_clusterByFeatures(int argc, char *argv[])
         "Cluster Metrics (only used with kmeans and gmixture):",
         " * prior: Number of clusters already known.",
         " * rmsd: RMSD between central structures.",
-        " * ssr-sst: Relative change in SSR/SST ratio in percentage. Also known as elbow method (https://en.wikipedia.org/wiki/Elbow_method_(clustering))",
-        " * silhouette: Silhouette score (https://en.wikipedia.org/wiki/Silhouette_(clustering))",
-        " * DBI: Davies–Bouldin index (https://en.wikipedia.org/wiki/Davies%E2%80%93Bouldin_index). Lowest value is considered.[PAR]",
+        " * ssr-sst: Find the elbow of the SSR/SST curve, falling back to -ssrchange if no clear elbow is found.",
+        " * silhouette: Highest silhouette score; if best at two clusters, use the next-best interior peak when present.",
+        " * DBI: Lowest Davies-Bouldin index; if best at two clusters, use the next-best interior minimum when present.[PAR]",
         "For summary of command line options. see more details here: https://gmx-clusterbyfeatures.readthedocs.io/en/latest/usage.html[PAR]",
         "For description of command line options, see more details here: https://gmx-clusterbyfeatures.readthedocs.io/en/latest/cmdline.html"};
 
@@ -1514,7 +1532,7 @@ int gmx_clusterByFeatures(int argc, char *argv[])
             {"-cmetric", FALSE, etENUM, {clusterMetrics}, "Cluster metrics: Method to determine cluster number. Accepted methods are:"},
             {"-ncluster", FALSE, etINT, {&n_clusters}, "Number of clusters to generate for prior method. Maximum number of cluster for ctrmsd method."},
             {"-crmsthres", FALSE, etREAL, {&cmRmsdThershold}, "RMSD (nm) threshold between central structures for RMSD cluster metric method."},
-            {"-ssrchange", FALSE, etREAL, {&ssrSstChange}, "Thershold relative change % in SSR/SST ratio for ssr-sst cluster metric method."},
+            {"-ssrchange", FALSE, etREAL, {&ssrSstChange}, "Fallback threshold in SSR/SST percentage points when no clear elbow is found."},
             {"-db_eps", FALSE, etREAL, {&dbscan_eps}, "The maximum distance between two samples for them to be considered as in the same neighborhood."},
             {"-db_min_samples", FALSE, etINT, {&dbscan_min_samples}, "The number of samples (or total weight) in a neighborhood for a point to be considered as a core point. This includes the point itself."},
             {"-sil_ssize", FALSE, etREAL, {&silhouette_score_sample_size}, "Percentage of frames for silhouette score (0 < value <= 100); -1 uses all frames."},

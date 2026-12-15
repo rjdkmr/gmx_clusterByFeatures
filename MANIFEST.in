@@ -1,3 +1,5 @@
 include gmx_clusterByFeatures/top/*
 include pyCode2Hex.py
+include src/elbow.h
+include src/cluster_score.h
 global-exclude *.localhistory

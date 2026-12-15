@@ -207,8 +207,8 @@ Options summary
 
     * - `-ssrchange \<real\> <cluster.html#ssrchange-2-0>`_
       - 2
-      - Thershold relative change % in SSR/SST ratio for ssr-sst cluster
-        metric method.
+      - Fallback threshold in SSR/SST percentage points when no clear elbow
+        is found.
 
     * - `-sil_ssize <\real\> <cluster.html#sil-ssize-20>`_
       - 20
@@ -520,16 +520,22 @@ Presently following cluster metrics are implemented:
 
   3. ``-cmetric ssr-sst``
 
-     It is SSR/SST ratio and used for |elbow|. It is the threshold in relative
-     change in SSR/SST ratio in percentage.
+     Detects an |elbow| in the SSR/SST curve over cluster counts from 1 to
+     ``-ncluster``. The curve is normalized on both axes; the interior point
+     with the largest vertical distance above the line joining its endpoints is
+     selected if that distance exceeds 0.05. If the curve is too short, flat,
+     non-monotonic, or has no sufficiently pronounced elbow, the original
+     ``-ssrchange`` rule is used. The log reports which rule was used. This is
+     a heuristic, and the result can depend on the chosen maximum cluster count.
      For Gaussian mixtures, SSE is calculated from the hard assignments and
      their cluster centroids; it is not the mixture likelihood.
 
   4. ``-cmetric silhouette``
 
      Silhouette score. From wikipedia: |silhouette-score|
-     First encountered clusters count with highest Silhouette score value is considered as final 
-     cluster number.
+     The highest score across the tested cluster counts is selected. If the
+     best score is at two clusters, the next-highest interior local peak is
+     selected instead; if there is none, two clusters are retained.
      
      To calculate score, either entire data will be considered with option ``-sil_ssize -1``, 
      which could be time expensive or percentage of data by random sampling will be taken 
@@ -537,7 +543,14 @@ Presently following cluster metrics are implemented:
 
   5. ``-cmetric DBI``
 
-     |DBI|. Lowest value is considered.
+     |DBI|. The lowest score across the tested cluster counts is selected. If
+     the best score is at two clusters, the next-lowest interior local minimum
+     is selected instead; if there is none, two clusters are retained.
+
+  For both metrics, an interior peak or minimum must be better than the scores
+  on either side. The maximum tested cluster count is not considered an
+  interior peak or minimum because its next score is unknown. If tied, the
+  smaller cluster count is selected, including within a flat peak or minimum.
 
 
 
@@ -561,11 +574,10 @@ Conditions:
      RMSD between central structures are **not** below RMSD threshold
      (``-crmsthres <real>``).
 
-  3. For ``-cmetric ssr-sst``, ``-cmetric pFS`` and ``-cmetric DBI``, it is
-     considered as maximum number of clusters to generated. At first, two
-     clusters are generated and iteratively number of clusters are increased by
-     one. When maximum number of clusters is reached, these three cluster-metrics
-     are calculated and finally, number of clusters is selected.
+  3. For ``-cmetric ssr-sst``, ``-cmetric silhouette`` and ``-cmetric DBI``, it is
+     the maximum number of clusters. Clustering is evaluated from one cluster
+     through this maximum; silhouette and DBI scores are compared starting at
+     two clusters.
 
 
 ******
@@ -590,8 +602,9 @@ However, it is **not** necessary that these two clusters will merge in next iter
 
 ``-ssrchange 2.0``
 ~~~~~~~~~~~~~~~~~~~~~
-Threshold relative percentage change in SSR/SST ratio to choose number of clusters
-automatically. This threshold gives potential position of Elbow in |elbow|.
+Fallback threshold in percentage points for the increase in SSR/SST. When
+curve-based elbow detection finds no clear elbow, the previous cluster count is
+selected at the first increase below this value.
 
 .. note:: This option is only used when ``-cmetric ssr-sst`` is provided as input.
 

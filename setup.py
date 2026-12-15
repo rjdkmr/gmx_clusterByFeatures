@@ -165,7 +165,7 @@ def get_extensions():
             'src/hole.cpp',
             'src/parseData.cpp',
             ],
-        depends=['src/cluster.pyhex'],
+        depends=['src/cluster.pyhex', 'src/elbow.h', 'src/cluster_score.h'],
         include_dirs=[ get_pybind_include(), get_pybind_include(user=True), 
                       'src', ] + gromacs_flags['include'],
         extra_compile_args = ['-fopenmp'],
