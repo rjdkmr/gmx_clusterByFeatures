@@ -43,12 +43,24 @@ jobs:
         run: bash scripts/build_macos_wheels.sh
 
       - name: Test Wheels
+        shell: bash
         run: |
-          for PYTHON in ${PYTHONS[@]}
+          set -e
+          eval "$(pyenv init -)"
+          shopt -s nullglob
+          : "${PYTHONS:?No Python versions were built}"
+          for PYTHON in $PYTHONS
           do
-            pyenv global $PYTHON
-            echo $(python --version)
-            python -c "import gmx_clusterByFeatures; print('=====\nTEST -- gmx_clusterByFeatures GROMACS version: ', gmx_clusterByFeatures.gmx_version, '\n=====')"
+            pyenv global "$PYTHON"
+            VERSION="${PYTHON%.*}"
+            TAG="cp${VERSION/./}"
+            WHEELS=(fixed_wheels/*-"$TAG"-"$TAG"-*.whl)
+            if [ "${#WHEELS[@]}" -ne 1 ]; then
+              echo "Expected one repaired wheel for $PYTHON, found ${#WHEELS[@]}" >&2
+              exit 1
+            fi
+            python -m pip install --force-reinstall --no-deps "${WHEELS[0]}"
+            (cd "$RUNNER_TEMP" && python -c "from gmx_clusterByFeatures.gmx_clusterByFeatures import gmx_version; print('GROMACS version:', gmx_version())")
           done
           pyenv global system
 

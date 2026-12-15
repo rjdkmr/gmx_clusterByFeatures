@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e -x
+set -e -o pipefail -x
 
 CWD=`pwd`
 
@@ -12,17 +12,29 @@ brew install eigen
 brew cleanup
 
 eval "$(pyenv init -)"
-pyenv install --list
+
+select_latest_python() {
+    awk -v version="$1" '
+        $1 ~ /^[0-9]+[.][0-9]+[.][0-9]+$/ {
+            split($1, parts, ".")
+            if (parts[1] "." parts[2] == version) print $1
+        }
+    ' | sort -t. -k3,3n | tail -n 1
+}
+
 PYVERS=("3.9" "3.10" "3.11" "3.12" "3.13" "3.14")
 PYTHONS=()
-for PYVER in ${PYVERS[@]}
+for PYVER in "${PYVERS[@]}"
 do
-    # Install the latest release of the specified Python version using pyenv.
-    PYVER="$(pyenv install --list | grep -E "^\\s*$PYVER" | sort -n -t. -k3 | tail -n1)"
-    pyenv install $PYVER
-    pyenv global $PYVER
-    PYTHONS+=($PYVER)
-    echo $PYVER
+    PYTHON_VERSION="$(pyenv install --list | select_latest_python "$PYVER")"
+    if [ -z "$PYTHON_VERSION" ]; then
+        echo "No stable Python $PYVER release found in pyenv" >&2
+        exit 1
+    fi
+    pyenv install "$PYTHON_VERSION"
+    pyenv global "$PYTHON_VERSION"
+    PYTHONS+=("$PYTHON_VERSION")
+    echo "$PYTHON_VERSION"
     echo $(python --version)
     python -m pip install --upgrade pip
     python -m pip install -r ${CWD}/dev-requirements.txt
@@ -78,3 +90,7 @@ delocate-listdeps fixed_wheels/*.whl
 pyenv global system
 
 ls -lrt fixed_wheels/
+
+if [ -n "${GITHUB_ENV:-}" ]; then
+    echo "PYTHONS=${PYTHONS[*]}" >> "$GITHUB_ENV"
+fi
