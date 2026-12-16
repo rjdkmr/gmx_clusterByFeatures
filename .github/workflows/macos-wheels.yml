@@ -12,12 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-14
-            python: 311
-            platform_id: macosx_x86_64
-            env:
-              MACOSX_DEPLOYMENT_TARGET: 14.0            
+        include:        
           - os: macos-15
             python: 311
             platform_id: macosx_x86_64
